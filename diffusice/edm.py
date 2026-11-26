@@ -16,6 +16,12 @@ def precondition(sigma, lnsigma, sigma_data):
 
     return c_skip, c_out, c_in, c_noise
 
+def sample_noise(y, sigma):
+    return torch.randn_like(y) * sigma.view(-1, *([1]*(y.ndim - 1)))
+
+def condition_input(noisy_y, c_in):
+    return c_in.view(-1, *([1]*(noisy_y.ndim - 1))) * noisy_y
+
 def loss_weight(sigma, sigma_data, n):
     return ((sigma**2 + sigma_data**2) / (sigma * sigma_data)**2).view(-1, *([1]*(n)))
 
