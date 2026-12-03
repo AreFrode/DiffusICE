@@ -312,3 +312,127 @@ class UNETbackbone(nn.Module):
         out = self.out_norm(out)
         out = self.out_act(out)
         return self.output_layer(out)
+
+class MultiResUNETbackbone(nn.Module):
+    def __init__(self,
+                 in_fields_lr,
+                 in_fields_hr,
+                 channels,
+                 hr_channels,
+                 n_embedding,
+                 n_time_hidden,
+                 encoder_multiples,
+                 decoder_multiples,
+                 n_bottleneck,
+                 out_fields_lr,
+                 out_fields_hr,
+                 max_drop_path_rate = 0.2,
+                 padding_mode = "reflect"
+    ):
+
+        super().__init__()
+
+        enc_mult = construct_multiples(encoder_multiples, channels[:-1])
+        dec_mult = construct_multiples(decoder_multiples, channels[:-1])
+
+        hr_enc_mult = construct_multiples(encoder_multiples, [hr_channels])
+        hr_dec_mult = construct_multiples(decoder_multiples, [hr_channels])
+
+
+        total = sum(hr_enc_mult) + sum(enc_mult) + n_bottleneck + sum(dec_mult) + sum(hr_dec_mult)
+        drop_path_rates = [i * max_drop_path_rate / max(total - 1, 1) for i in range(total)]
+
+
+        hr_enc_dpr = drop_path_rates[:sum(hr_enc_mult)]
+        enc_dpr = drop_path_rates[sum(hr_enc_mult):sum(hr_enc_mult)+sum(enc_mult)]
+        bn_dpr = drop_path_rates[sum(hr_enc_mult)+sum(enc_mult):sum(hr_enc_mult)+sum(enc_mult)+n_bottleneck]
+        dec_dpr = drop_path_rates[sum(hr_enc_mult)+sum(enc_mult)+n_bottleneck:sum(hr_enc_mult)+sum(enc_mult)+n_bottleneck+sum(dec_mult)]
+        hr_dec_dpr = drop_path_rates[sum(hr_enc_mult)+sum(enc_mult)+n_bottleneck+sum(dec_mult):]
+
+        self.EmbedTime = TimeEmbedding(n_embedding, n_time_hidden)
+
+        # HR entry stage
+        self.hr_input_proj = nn.Conv2d(in_fields_hr, hr_channels, 1)
+        self.hr_encoder_blocks = nn.ModuleList([
+            ResNetBlock(hr_channels,
+                        n_embedding,
+                        drop_path_rate=hr_enc_dpr[i],
+                        padding_mode=padding_mode)
+            for i in range(sum(hr_enc_mult))
+        ])
+        self.hr_downsample = DownSample(hr_channels, hr_channels, n_embedding, padding_mode)
+
+        # Main path
+        self.lr_input_proj = nn.Conv2d(in_fields_lr, hr_channels, 1)
+        self.EmbedInput = nn.Conv2d(2 * hr_channels, channels[0], 1)
+
+        self.encoder = Encoder(channels,
+                            n_embedding,
+                            enc_mult,
+                            enc_dpr,
+                            padding_mode
+        )
+    
+        self.bottleneck = ConvBottleneck(channels[-1],
+                                        n_embedding,
+                                        n_bottleneck,
+                                        bn_dpr,
+                                        padding_mode
+        ) if n_bottleneck > 0 else IdentityBottleneck()
+
+        self.decoder = Decoder(channels[::-1],
+                            n_embedding,
+                            dec_mult,
+                            dec_dpr,
+                            padding_mode
+        )
+    
+        self.out_norm = nn.GroupNorm(1, channels[0])
+        self.out_act = nn.SiLU()
+
+        # LR output
+        self.lr_output_layer = nn.Conv2d(channels[0], out_fields_lr, 1)
+
+        # HR decoder stage
+        self.hr_upsample = UpSample(channels[0], hr_channels, n_embedding, padding_mode)
+        self.hr_decoder_blocks = nn.ModuleList([
+            ResNetBlock(hr_channels,
+                        n_embedding,
+                        drop_path_rate=hr_dec_dpr[i],
+                        padding_mode=padding_mode)
+            for i in range(sum(hr_dec_mult))
+        ])
+
+        self.hr_out_norm = nn.GroupNorm(1, hr_channels)
+        self.hr_out_act = nn.SiLU()
+        self.hr_output_layer = nn.Conv2d(hr_channels, out_fields_hr, 1)
+
+    def forward(self, x_lr, x_hr, t):
+        time_emb = self.EmbedTime(t)
+
+        # HR encoder
+        hr = self.hr_input_proj(x_hr)
+        for block in self.hr_encoder_blocks:
+            hr = block(hr, time_emb)
+
+        hr_skip = hr
+        hr_down = self.hr_downsample(hr, time_emb)
+
+        # Main network
+        lr = self.lr_input_proj(x_lr)
+        x = self.EmbedInput(torch.cat([lr, hr_down], dim = 1))
+
+        last_h, enc_features = self.encoder(x, time_emb)
+        bn_out = self.bottleneck(last_h, time_emb)
+        dec_out = self.decoder(bn_out, enc_features[::-1], time_emb)
+
+        out_lr = self.lr_output_layer(self.out_act(self.out_norm(dec_out)))
+
+        # HR decoder
+        hr_out = self.hr_upsample(dec_out, hr_skip, time_emb)
+        for block in self.hr_decoder_blocks:
+            hr_out = block(hr_out, time_emb)
+
+        out_hr = self.hr_output_layer(self.out_act(self.out_norm(hr_out)))
+
+        return out_lr, out_hr
