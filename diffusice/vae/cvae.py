@@ -79,6 +79,37 @@ class CVAE(nn.Module):
         h_c, encoder_features = self.cond_encoder(c)
         mu_prior, logvar_prior = self.prior(h_c)
         
-        # z = torch.randn(h_c.size(0), self.z_channels, *h_c.shape[-2:], device = h_c.device)
         z = mu_prior + torch.randn_like(mu_prior) * (0.5 * logvar_prior).exp()
         return self.decode(z, h_c, encoder_features)
+
+    @staticmethod
+    def slerp(z0, z1, t, eps = 1e-7):
+        """Spherical interpolation between two latents"""
+        a, b = z0.flatten(1), z1.flatten(1)
+        a_n, b_n = a / a.norm(dim = 1, keepdim = True), b / b.norm(dim = 1, keepdim = True)
+        omega = torch.acos((a_n * b_n).sum(1, keepdim = True).clamp(-1 + eps, 1 - eps))
+        so = torch.sin(omega)
+        out = (torch.sin((1 - t) * omega) / so) * a + (torch.sin(t * omega) / so) * b
+        return out.view_as(z0)
+
+    @torch.no_grad()
+    def sample_interpolated(self, c, n_steps = 8, eps_a = None, eps_b = None):
+        h_c, encoder_features = self.cond_encoder(c)
+        mu_prior, logvar_prior = self.prior(h_c)
+        std_prior = (0.5 * logvar_prior).exp()
+
+        eps_a = torch.randn_like(mu_prior) if eps_a is None else epa_a
+        eps_b = torch.randn_like(mu_prior) if eps_b is None else epa_b
+
+        frames = []
+        for t in torch.linspace(0, 1, n_steps, device = c.device):
+            z = mu_prior + std_prior * self.slerp(eps_a, eps_b, t)
+            frames.append(self.decode(z, h_c, encoder_features))
+        return torch.cat(frames)
+
+    @torch.no_grad()
+    def sample_mode(self, c):
+        h_c, encoder_features = self.cond_encoder(c)
+        mu_prior, _ = self.prior(h_c)
+
+        return self.decode(mu_prior, h_c, encoder_features)

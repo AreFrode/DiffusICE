@@ -312,7 +312,8 @@ class LitUNET(L.LightningModule):
     def training_step(self, train_batch):
         _, x, y = train_batch
 
-        x = x[:, 0]
+        # Why did I leave this?
+        # x = x[:, 0]
 
         y_pred = self.model(x)
         loss = F.mse_loss(y_pred, y)
@@ -320,18 +321,19 @@ class LitUNET(L.LightningModule):
         # log learning rate
         current_lr = self.trainer.optimizers[0].param_groups[0]['lr']
         self.log('lr', current_lr, logger=True, prog_bar=True, sync_dist = True)
-        self.log('train_loss', loss, logger=True, prog_bar=True, sync_dist = True)
+        self.log('train_loss', loss.detach(), logger=True, prog_bar=True, sync_dist = True)
 
         return loss
 
     def validation_step(self, val_batch):
         _, x, y = val_batch
 
-        x = x[:, 0]
+        # This as well, tensor ordering should be left outside forward pass
+        # x = x[:, 0]
 
         y_pred = self.model(x)
         loss = F.mse_loss(y_pred, y)
-        self.log('val_loss', loss, logger = True, prog_bar=True, sync_dist = True)
+        self.log('val_loss', loss.detach(), logger = True, prog_bar=True, sync_dist = True)
 
     def predict_step(self, batch):
         sample_date, x, y = batch
