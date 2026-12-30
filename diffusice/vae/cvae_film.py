@@ -38,7 +38,7 @@ class CVAEFiLM(nn.Module):
         self.out_act = nn.ReLU()
         self.output_layer = nn.Conv2d(channels[0], 1, 1)
 
-        # In this varian, the latent z is used to modulate the bottleneck features, rather than concatenation
+        # In this variant, the latent z is used to modulate the bottleneck features, rather than concatenation
         # Learn prior p(z|c), starts as N(0,I)
         self.prior_head = nn.Sequential(
             nn.GroupNorm(32, channels[-1]),

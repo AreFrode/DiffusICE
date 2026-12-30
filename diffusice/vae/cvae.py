@@ -82,6 +82,14 @@ class CVAE(nn.Module):
         z = mu_prior + torch.randn_like(mu_prior) * (0.5 * logvar_prior).exp()
         return self.decode(z, h_c, encoder_features)
 
+    @torch.no_grad()
+    def sample_posterior(self, c, y):
+        h_c, encoder_features = self.cond_encoder(c)
+        mu_posterior, logvar_posterior = self.posterior_encoder(torch.cat([y, c], dim = 1))[0].float().chunk(2, dim=1)
+        
+        z = mu_posterior + torch.randn_like(mu_posterior) * (0.5 * logvar_posterior).exp()
+        return self.decode(z, h_c, encoder_features)
+
     @staticmethod
     def slerp(z0, z1, t, eps = 1e-7):
         """Spherical interpolation between two latents"""
@@ -98,8 +106,8 @@ class CVAE(nn.Module):
         mu_prior, logvar_prior = self.prior(h_c)
         std_prior = (0.5 * logvar_prior).exp()
 
-        eps_a = torch.randn_like(mu_prior) if eps_a is None else epa_a
-        eps_b = torch.randn_like(mu_prior) if eps_b is None else epa_b
+        eps_a = torch.randn_like(mu_prior) if eps_a is None else eps_a
+        eps_b = torch.randn_like(mu_prior) if eps_b is None else eps_b
 
         frames = []
         for t in torch.linspace(0, 1, n_steps, device = c.device):
@@ -108,8 +116,68 @@ class CVAE(nn.Module):
         return torch.cat(frames)
 
     @torch.no_grad()
+    def temperature_scaling(self, c, n_steps = 10):
+        h_c, encoder_features = self.cond_encoder(c)
+        mu_prior, logvar_prior = self.prior(h_c)
+        std_prior = (0.5 * logvar_prior).exp()
+
+        eps = torch.randn_like(mu_prior)
+
+        frames = []
+        for t in torch.linspace(0, 1, n_steps, device = c.device):
+            z = mu_prior + t * std_prior * eps
+            frames.append(self.decode(z, h_c, encoder_features))
+        return torch.cat(frames)
+
+    @torch.no_grad()
+    def samples_interpolated(self, c1, c2, n_steps = 8):
+        h_c1, encoder_features_1 = self.cond_encoder(c1)
+        mu_prior_1, logvar_prior_1 = self.prior(h_c1)
+        std_prior_1 = (0.5 * logvar_prior_1).exp()
+
+        eps_1 = torch.randn_like(mu_prior_1)
+
+        h_c2, encoder_features_2 = self.cond_encoder(c2)
+        mu_prior_2, logvar_prior_2 = self.prior(h_c2)
+        std_prior_2 = (0.5 * logvar_prior_2).exp()
+
+        eps_2 = torch.randn_like(mu_prior_2)
+
+        frames = []
+        for t in torch.linspace(0, 1, n_steps, device = c1.device):
+            mu = torch.lerp(mu_prior_1, mu_prior_2, t)
+            std = torch.lerp(std_prior_1, std_prior_2, t)
+            h_c = torch.lerp(h_c1, h_c2, t)
+            feats = [torch.lerp(f1, f2, t) for f1, f2 in zip(encoder_features_1, encoder_features_2)]
+
+            eps = self.slerp(eps_1, eps_2, t)
+            z = mu + std * eps
+            frames.append(self.decode(z, h_c, feats))
+
+        return torch.cat(frames)
+
+    @torch.no_grad()
     def sample_mode(self, c):
         h_c, encoder_features = self.cond_encoder(c)
         mu_prior, _ = self.prior(h_c)
 
         return self.decode(mu_prior, h_c, encoder_features)
+
+    @torch.no_grad()
+    def sample_prior_posterior(self, c, y):
+        h_c, encoder_features = self.cond_encoder(c)
+        mu_prior, logvar_prior = self.prior(h_c)
+
+        mu_posterior, logvar_posterior = self.posterior_encoder(torch.cat([y, c], dim = 1))[0].float().chunk(2, dim=1)
+
+        return mu_prior, logvar_prior, mu_posterior, logvar_posterior
+
+class CVAE_deep_prior(CVAE):
+    def __init__(self, cond_channels, channels, z_channels = 8, cond_features = 64):
+        super().__init__(cond_channels, channels, z_channels, cond_features)
+
+        # Override Learnt and deeper prior
+        self.prior_head = ConvEncoder(cond_channels, channels, 2 * z_channels)
+            
+        nn.init.zeros_(self.prior_head.weight)
+        nn.init.zeros_(self.prior_head.bias)
